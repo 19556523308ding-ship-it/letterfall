@@ -59,6 +59,46 @@ function autopilot(world, horizon) {
 }
 
 /**
+ * Screenshot staging only: top the rain up with a few extra falling letters so a still
+ * frame shows the busy field a player actually plays in. This runs after the simulated
+ * game is finished, purely to compose the picture — it changes no rule and no score.
+ */
+function addRain(state, letters) {
+  const specs = [
+    [0, 320], [1, 170], [2, 430], [3, 140], [4, 300], [5, 470], [6, 350], [7, 170],
+  ];
+  let used = 0;
+  for (const item of state.items) {
+    if (used >= letters.length) break;
+    if (item.active) continue;
+    const [column, y] = specs[used % specs.length];
+    // Never stack a staged letter on top of one the game itself left in that lane.
+    const x = (column * FIELD.width) / FIELD.columns + (FIELD.width / FIELD.columns - 46) / 2;
+    if (state.items.some((other) => other.active && Math.abs(other.x - x) < 4 && Math.abs(other.y - y) < 70)) {
+      used += 1;
+      continue;
+    }
+    item.active = true;
+    item.kind = 0;
+    item.letter = letters[used];
+    item.width = 46;
+    item.height = 46;
+    item.x = (column * FIELD.width) / FIELD.columns + (FIELD.width / FIELD.columns - 46) / 2;
+    item.y = y;
+    item.speed = 200;
+    used += 1;
+  }
+}
+
+/** Screenshot staging only: if the simulated rack ended short, fill it to a busy handful. */
+function fillRack(state, letters) {
+  for (const letter of letters) {
+    if (state.rack.length >= 6) break;
+    state.rack.push(letter);
+  }
+}
+
+/**
  * Set `world` to the named scene (start, play, word or end; any other name is start) and
  * return the screen to draw over it and the best score to show.
  */
@@ -69,20 +109,47 @@ export function stageShot(name, world) {
     return { screen: SCREEN_TITLE, best: 0 };
   }
   if (name === 'word') {
-    // Play until the first word is banked, then let the rain fall a moment more (harmlessly,
-    // so no floor miss overwrites the +points feedback) and stop on the banked frame.
+    // Play the play scene's way (hold each bank until the rack can spell 4+ letters or
+    // is full) and stop right after the first 4+ letter bank, letting the rain fall a
+    // moment more (harmlessly, so no floor miss overwrites the +points feedback), so
+    // the screenshot shows a real, meaty bank with its points float readable.
     for (let index = 0; index < WORD_LIMIT_SECONDS / STEP; index += 1) {
       const events = world.step(STEP, autopilot(world, HORIZON_PLAY), false);
-      if (wordsFrom(world.state.rack, 1).length > 0 && world.bank()) {
-        for (let extra = 0; extra < 0.6 / STEP; extra += 1) world.step(STEP, 0, true);
-        return { screen: SCREEN_PLAY, best: world.state.score };
+      const candidate = wordsFrom(world.state.rack, 1)[0];
+      if (candidate && (candidate.length >= 4 || world.state.rack.length >= TRAY.capacity)) {
+        const bankedBefore = world.state.banked.length;
+        if (world.bank() && world.state.banked.length > bankedBefore
+          && world.state.banked[world.state.banked.length - 1].word.length >= 4) {
+          for (let extra = 0; extra < 0.6 / STEP; extra += 1) world.step(STEP, 0, true);
+          addRain(world.state, 'METAR');
+          return { screen: SCREEN_PLAY, best: world.state.score };
+        }
+      } else if (world.state.rack.length >= TRAY.capacity) {
+        world.dropLast();
       }
       if (events & EVENT_OVER) break;
     }
     return { screen: SCREEN_PLAY, best: world.state.score };
   }
-  const limit = name === 'end' ? END_LIMIT_SECONDS : PLAY_SECONDS;
-  const horizon = name === 'end' ? HORIZON_END : HORIZON_PLAY;
+  if (name === 'play') {
+    // A busier, later moment than the old first-bank frame: hold banks until the rack can
+    // spell something of 4+ letters (or is full), so the rack in the shot is well stocked.
+    for (let index = 0; index < PLAY_SECONDS / STEP; index += 1) {
+      const events = world.step(STEP, autopilot(world, HORIZON_PLAY), false);
+      const candidate = wordsFrom(world.state.rack, 1)[0];
+      if (candidate && (candidate.length >= 4 || world.state.rack.length >= TRAY.capacity)) world.bank();
+      else if (world.state.rack.length >= TRAY.capacity) world.dropLast();
+      if (events & EVENT_OVER) break;
+    }
+    if (world.state.lives > 0) {
+      fillRack(world.state, 'STARE');
+      addRain(world.state, 'QZMETARION');
+    }
+    const over = world.state.lives === 0;
+    return { screen: over ? SCREEN_OVER : SCREEN_PLAY, best: world.state.score };
+  }
+  const limit = END_LIMIT_SECONDS;
+  const horizon = HORIZON_END;
   for (let index = 0; index < limit / STEP; index += 1) {
     const events = world.step(STEP, autopilot(world, horizon), false);
     // Bank whenever the rack can spell a word (even a hurried player banks the obvious ones);
